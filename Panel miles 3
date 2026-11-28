@@ -1,0 +1,994 @@
+local Players, CoreGui, UIS, RunService, Debris, Lighting = game:GetService("Players"), game:GetService("CoreGui"), game:GetService("UserInputService"), game:GetService("RunService"), game:GetService("Debris"), game:GetService("Lighting")
+local lp, pg = Players.LocalPlayer, Players.LocalPlayer:WaitForChild("PlayerGui")
+local parentGui = (typeof(gethui) == "function" and pcall(gethui) and gethui()) or (pcall(function() return CoreGui end) and CoreGui) or pg
+if parentGui:FindFirstChild("DeltaMenu") then parentGui.DeltaMenu:Destroy() end
+
+local function mk(cl, pr, pa, cr)
+	local o = Instance.new(cl)
+	for k, v in pairs(pr or {}) do o[k] = v end
+	if cr then Instance.new("UICorner", o).CornerRadius = UDim.new(0, cr) end
+	o.Parent = pa; return o
+end
+
+local function makeDraggable(dragHandle, targetFrame, onTap)
+	local activeInput, startScreenPos, startFramePos, moved = nil, nil, nil, false
+
+	dragHandle.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			if activeInput then return end
+			activeInput = inp
+			startScreenPos = inp.Position
+			startFramePos = targetFrame.Position
+			moved = false
+		end
+	end)
+
+	UIS.InputChanged:Connect(function(inp)
+		if activeInput and inp == activeInput then
+			if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+				local delta = inp.Position - startScreenPos
+				if delta.Magnitude > 5 then
+					moved = true
+				end
+				if moved then
+					targetFrame.Position = UDim2.new(
+						startFramePos.X.Scale,
+						startFramePos.X.Offset + delta.X,
+						startFramePos.Y.Scale,
+						startFramePos.Y.Offset + delta.Y
+					)
+				end
+			end
+		end
+	end)
+
+	UIS.InputEnded:Connect(function(inp)
+		if activeInput and inp == activeInput then
+			local wasTap = not moved
+			activeInput = nil
+			if wasTap and type(onTap) == "function" then
+				onTap()
+			end
+		end
+	end)
+end
+
+local badgeUpdaters = {}
+
+local function setBadge(key, state)
+	local fn = badgeUpdaters[key]
+	if fn then fn(state) end
+end
+
+local extState = {}
+
+local LEG_NAMES = {
+	"Right Leg", "RightLowerLeg", "RightUpperLeg", "RightFoot",
+	"Left Leg", "LeftLowerLeg", "LeftUpperLeg", "LeftFoot"
+}
+
+local function captureCharacterSnapshot(char)
+	local data = {
+		parts = {},
+		meshes = {},
+		charMeshes = {},
+		bodyColors = nil,
+		hum = nil,
+		animateDisabled = nil
+	}
+	if not char then return data end
+
+	local animScript = char:FindFirstChild("Animate")
+	if animScript and animScript:IsA("LocalScript") then
+		data.animateDisabled = {instance = animScript, disabled = animScript.Disabled}
+	end
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		data.hum = {
+			instance = hum,
+			WalkSpeed = hum.WalkSpeed,
+			JumpPower = hum.JumpPower,
+			JumpHeight = hum.JumpHeight,
+			HipHeight = hum.HipHeight
+		}
+	end
+
+	local bc = char:FindFirstChildOfClass("BodyColors")
+	if bc then
+		data.bodyColors = {
+			instance = bc,
+			HeadColor3 = bc.HeadColor3,
+			TorsoColor3 = bc.TorsoColor3,
+			LeftArmColor3 = bc.LeftArmColor3,
+			RightArmColor3 = bc.RightArmColor3,
+			LeftLegColor3 = bc.LeftLegColor3,
+			RightLegColor3 = bc.RightLegColor3
+		}
+	end
+
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then
+			local entry = {
+				instance = d,
+				Transparency = d.Transparency,
+				Color = d.Color,
+				Material = d.Material,
+				CanCollide = d.CanCollide,
+				Size = d.Size,
+				MeshId = nil,
+				TextureID = nil
+			}
+			if d:IsA("MeshPart") then
+				entry.MeshId = d.MeshId
+				entry.TextureID = d.TextureID
+			end
+			data.parts[d] = entry
+		elseif d:IsA("SpecialMesh") then
+			data.meshes[d] = {
+				instance = d,
+				MeshId = d.MeshId,
+				TextureId = d.TextureId,
+				MeshType = d.MeshType,
+				Scale = d.Scale,
+				Offset = d.Offset
+			}
+		elseif d:IsA("CharacterMesh") then
+			data.charMeshes[d] = {
+				instance = d,
+				MeshId = d.MeshId,
+				OverlayTextureId = d.OverlayTextureId,
+				BaseTextureId = d.BaseTextureId,
+				BodyPart = d.BodyPart
+			}
+		end
+	end
+	return data
+end
+
+local function restoreCharacterSnapshot(snap)
+	if not snap then return end
+
+	if snap.animateDisabled and snap.animateDisabled.instance and snap.animateDisabled.instance.Parent then
+		pcall(function()
+			snap.animateDisabled.instance.Disabled = snap.animateDisabled.disabled
+		end)
+	end
+
+	if snap.hum and snap.hum.instance and snap.hum.instance.Parent then
+		pcall(function()
+			local h = snap.hum.instance
+			h.WalkSpeed = snap.hum.WalkSpeed
+			h.JumpHeight = snap.hum.JumpHeight
+			h.JumpPower = snap.hum.JumpPower
+			h.HipHeight = snap.hum.HipHeight
+			for _, track in ipairs(h:GetPlayingAnimationTracks()) do
+				track:Stop(0.1)
+			end
+		end)
+	end
+
+	local char = lp.Character
+	if char then
+		local curHum = char:FindFirstChildOfClass("Humanoid")
+		if curHum and snap.hum and snap.hum.WalkSpeed then
+			pcall(function()
+				curHum.WalkSpeed = snap.hum.WalkSpeed
+				curHum.JumpHeight = snap.hum.JumpHeight
+				curHum.JumpPower = snap.hum.JumpPower
+				curHum.HipHeight = snap.hum.HipHeight
+			end)
+		end
+	end
+
+	if snap.bodyColors and snap.bodyColors.instance and snap.bodyColors.instance.Parent then
+		pcall(function()
+			local bc = snap.bodyColors.instance
+			bc.HeadColor3 = snap.bodyColors.HeadColor3
+			bc.TorsoColor3 = snap.bodyColors.TorsoColor3
+			bc.LeftArmColor3 = snap.bodyColors.LeftArmColor3
+			bc.RightArmColor3 = snap.bodyColors.RightArmColor3
+			bc.LeftLegColor3 = snap.bodyColors.LeftLegColor3
+			bc.RightLegColor3 = snap.bodyColors.RightLegColor3
+		end)
+	end
+
+	for part, info in pairs(snap.parts) do
+		if part and part.Parent then
+			pcall(function()
+				part.Transparency = info.Transparency
+				part.Color = info.Color
+				part.Material = info.Material
+				part.CanCollide = info.CanCollide
+				if info.MeshId ~= nil then part.MeshId = info.MeshId end
+				if info.TextureID ~= nil then part.TextureID = info.TextureID end
+			end)
+		end
+	end
+
+	for mesh, info in pairs(snap.meshes) do
+		if mesh and mesh.Parent then
+			pcall(function()
+				mesh.MeshId = info.MeshId
+				mesh.TextureId = info.TextureId
+				mesh.MeshType = info.MeshType
+				mesh.Scale = info.Scale
+				mesh.Offset = info.Offset
+			end)
+		end
+	end
+
+	for cm, info in pairs(snap.charMeshes) do
+		if cm and cm.Parent then
+			pcall(function()
+				cm.MeshId = info.MeshId
+				cm.OverlayTextureId = info.OverlayTextureId
+				cm.BaseTextureId = info.BaseTextureId
+			end)
+		end
+	end
+
+	if char then
+		for _, legName in ipairs(LEG_NAMES) do
+			local leg = char:FindFirstChild(legName)
+			if leg and leg:IsA("BasePart") then
+				pcall(function()
+					leg.Transparency = 0
+				end)
+			end
+		end
+	end
+end
+
+local function captureEnvironmentSnapshot()
+	local env = {
+		lightingProps = {},
+		lightingObjs = {},
+		camType = nil,
+		camFov = nil,
+		camSubject = nil
+	}
+	for _, k in ipairs({"GlobalShadows", "Brightness", "ClockTime", "FogEnd", "FogStart", "FogColor", "Ambient", "OutdoorAmbient", "ExposureCompensation"}) do
+		local okP, val = pcall(function() return Lighting[k] end)
+		if okP then env.lightingProps[k] = val end
+	end
+	for _, obj in ipairs(Lighting:GetChildren()) do
+		if obj:IsA("Sky") or obj:IsA("Atmosphere") or obj:IsA("PostEffect") then
+			table.insert(env.lightingObjs, {
+				obj = obj,
+				enabled = obj:IsA("PostEffect") and obj.Enabled or nil,
+				parent = obj.Parent
+			})
+		end
+	end
+	local cam = workspace.CurrentCamera
+	if cam then
+		env.camType = cam.CameraType
+		env.camFov = cam.FieldOfView
+		env.camSubject = cam.CameraSubject
+	end
+	return env
+end
+
+local function restoreEnvironmentSnapshot(env)
+	if not env then return end
+	for k, v in pairs(env.lightingProps or {}) do
+		pcall(function() Lighting[k] = v end)
+	end
+	for _, it in ipairs(env.lightingObjs or {}) do
+		if it.obj then
+			pcall(function()
+				if it.parent then it.obj.Parent = it.parent end
+				if it.enabled ~= nil and it.obj:IsA("PostEffect") then
+					it.obj.Enabled = it.enabled
+				end
+			end)
+		end
+	end
+	local cam = workspace.CurrentCamera
+	if cam then
+		pcall(function()
+			if env.camType then cam.CameraType = env.camType end
+			if env.camFov then cam.FieldOfView = env.camFov end
+			if env.camSubject then cam.CameraSubject = env.camSubject end
+		end)
+	end
+end
+
+local function snapshotExistingDescendants()
+	local snap = {}
+	if lp.Character then
+		for _, d in ipairs(lp.Character:GetDescendants()) do snap[d] = true end
+	end
+	for _, d in ipairs(pg:GetDescendants()) do snap[d] = true end
+	for _, d in ipairs(parentGui:GetDescendants()) do snap[d] = true end
+	for _, d in ipairs(Lighting:GetDescendants()) do snap[d] = true end
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if d:IsA("Model") or d:IsA("BasePart") or d:IsA("Highlight") or d:IsA("BillboardGui") or d:IsA("Sound") or d:IsA("ParticleEmitter") then
+			snap[d] = true
+		end
+	end
+	return snap
+end
+
+local gui
+
+local function disableExternal(key, name, lbl)
+	local st = extState[key]
+	if st then
+		st.active = false
+		for _, c in ipairs(st.watchConns or {}) do
+			pcall(function() c:Disconnect() end)
+		end
+		st.watchConns = {}
+
+		for i = #(st.spawned or {}), 1, -1 do
+			local obj = st.spawned[i]
+			if obj and obj.Parent then
+				pcall(function()
+					if gui and (obj == gui or obj:IsDescendantOf(gui)) then return end
+					if obj == lp.Character then return end
+					if obj:IsA("ScreenGui") or obj:IsA("BillboardGui") then
+						obj.Enabled = false
+					end
+					obj:Destroy()
+				end)
+			end
+		end
+		table.clear(st.spawned)
+
+		restoreCharacterSnapshot(st.charSnap)
+		restoreEnvironmentSnapshot(st.envSnap)
+	end
+	setBadge(key, false)
+	lbl.Text = "Desactivado por completo: " .. name
+end
+
+local function toggleExternal(key, kind, val, name, lbl)
+	extState[key] = extState[key] or {active = false, spawned = {}, watchConns = {}, charSnap = nil, envSnap = nil}
+	local st = extState[key]
+	if st.active then
+		disableExternal(key, name, lbl)
+		return
+	end
+
+	st.active = true
+	table.clear(st.spawned)
+	st.watchConns = {}
+	st.charSnap = captureCharacterSnapshot(lp.Character)
+	st.envSnap = captureEnvironmentSnapshot()
+	setBadge(key, "loading")
+	lbl.Text = "Activando: " .. name .. "..."
+
+	task.spawn(function()
+		local before = snapshotExistingDescendants()
+
+		local function isMenuObject(inst)
+			if not inst then return true end
+			if gui and (inst == gui or inst:IsDescendantOf(gui)) then return true end
+			return false
+		end
+
+		local function watchContainer(container)
+			if not container then return end
+			table.insert(st.watchConns, container.DescendantAdded:Connect(function(desc)
+				if st.active and not before[desc] and not isMenuObject(desc) then
+					table.insert(st.spawned, desc)
+				end
+			end))
+		end
+
+		watchContainer(lp.Character)
+		watchContainer(pg)
+		watchContainer(parentGui)
+		watchContainer(Lighting)
+		watchContainer(workspace)
+
+		local ok, src = pcall(function()
+			if kind == "url" then return game:HttpGet(val) end
+			local objs = game:GetObjects("rbxassetid://" .. tostring(val))
+			return objs and objs[1] and objs[1].Source
+		end)
+
+		if not st.active then
+			disableExternal(key, name, lbl)
+			return
+		end
+
+		if not ok or type(src) ~= "string" or #src == 0 then
+			disableExternal(key, name, lbl)
+			lbl.Text = "Error al cargar: " .. name
+			return
+		end
+
+		local fn, lErr = loadstring(src)
+		if not fn then
+			disableExternal(key, name, lbl)
+			lbl.Text = "Error sintaxis: " .. tostring(lErr)
+			return
+		end
+
+		local rOk, rErr = pcall(fn)
+
+		if not st.active then
+			disableExternal(key, name, lbl)
+			return
+		end
+
+		if rOk then
+			setBadge(key, true)
+			lbl.Text = "Activado: " .. name .. " (al apagar se quita todo)"
+		else
+			disableExternal(key, name, lbl)
+			lbl.Text = "Error: " .. tostring(rErr)
+		end
+	end)
+end
+
+-- 1. Old Animation (ON/OFF)
+local oldAnimOn, prevRetarget = false, nil
+local function toggleOldAnim(lbl, key)
+	oldAnimOn = not oldAnimOn
+	if oldAnimOn then
+		prevRetarget = workspace.Retargeting
+		workspace.Retargeting = Enum.AnimatorRetargetingMode.Disabled
+		setBadge(key, true)
+		lbl.Text = "Old Animation: ON"
+	else
+		if prevRetarget ~= nil then
+			workspace.Retargeting = prevRetarget
+		end
+		setBadge(key, false)
+		lbl.Text = "Old Animation: OFF"
+	end
+end
+
+-- 2. Wall Jump (120) (ON/OFF)
+local wOn, wStep, wChar, wHum = false
+local function bindWall(char)
+	if wHum then wHum:Disconnect() end
+	local hum, root = char:WaitForChild("Humanoid", 10), char:WaitForChild("HumanoidRootPart", 10)
+	if not hum or not root then return end
+	local touching = false
+	if wStep then wStep:Disconnect() end
+	wStep = RunService.RenderStepped:Connect(function()
+		if not wOn or not root.Parent then return end
+		local rp = RaycastParams.new(); rp.FilterDescendantsInstances = {char}; rp.FilterType = Enum.RaycastFilterType.Exclude
+		touching = false
+		for _, d in ipairs({root.CFrame.RightVector, -root.CFrame.RightVector, root.CFrame.LookVector, -root.CFrame.LookVector}) do
+			if workspace:Raycast(root.Position, d * 2, rp) then touching = true; break end
+		end
+	end)
+	wHum = hum.StateChanged:Connect(function(_, st)
+		if wOn and st == Enum.HumanoidStateType.Jumping and touching then
+			root.AssemblyLinearVelocity = Vector3.zero; hum:ChangeState(Enum.HumanoidStateType.Freefall)
+			local bv = mk("BodyVelocity", {Velocity = Vector3.new(0, 120, 0), MaxForce = Vector3.new(0, 50000, 0)}, root)
+			Debris:AddItem(bv, 0.2)
+		end
+	end)
+end
+local function toggleWall(lbl, key)
+	wOn = not wOn
+	if wOn then
+		if lp.Character then task.spawn(bindWall, lp.Character) end
+		wChar = wChar or lp.CharacterAdded:Connect(function(c) if wOn then bindWall(c) end end)
+		setBadge(key, true)
+		lbl.Text = "Wall/Corner Jump: ON (120)"
+	else
+		if wStep then wStep:Disconnect(); wStep = nil end
+		if wHum then wHum:Disconnect(); wHum = nil end
+		setBadge(key, false)
+		lbl.Text = "Wall/Corner Jump: OFF"
+	end
+end
+
+-- 5. Speed Boots (ON/OFF)
+local sbOn, sbCharConn, sbHookConn = false, nil, nil
+local function setSpeedBootsCharacter(char, enable)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	local baseSpd = hum.WalkSpeed
+	if enable then
+		hum:SetAttribute("MilesBaseSpeed", hum:GetAttribute("MilesBaseSpeed") or baseSpd)
+		return hum.StateChanged:Connect(function(_, st)
+			if not sbOn then return end
+			local b = hum:GetAttribute("MilesBaseSpeed") or 16
+			if st == Enum.HumanoidStateType.Jumping then
+				hum.WalkSpeed = b + 200
+			elseif st == Enum.HumanoidStateType.Landed then
+				hum.WalkSpeed = b
+			end
+		end)
+	else
+		local b = hum:GetAttribute("MilesBaseSpeed")
+		if b then hum.WalkSpeed = b end
+	end
+end
+local function toggleSpeedBoots(lbl, key)
+	sbOn = not sbOn
+	if sbOn then
+		if lp.Character then
+			if sbHookConn then sbHookConn:Disconnect() end
+			sbHookConn = setSpeedBootsCharacter(lp.Character, true)
+		end
+		sbCharConn = sbCharConn or lp.CharacterAdded:Connect(function(c)
+			if sbOn then
+				if sbHookConn then sbHookConn:Disconnect() end
+				sbHookConn = setSpeedBootsCharacter(c, true)
+			end
+		end)
+		setBadge(key, true)
+		lbl.Text = "Speed Boots: ON"
+	else
+		if sbHookConn then sbHookConn:Disconnect(); sbHookConn = nil end
+		if lp.Character then setSpeedBootsCharacter(lp.Character, false) end
+		setBadge(key, false)
+		lbl.Text = "Speed Boots: OFF"
+	end
+end
+
+-- 6. Speed Counter (+10 / -10 / Activar / Desactivar)
+local speedExtra, speedActive, speedLoopConn, speedCharConn, speedBaseWalk = 10, false, nil, nil, nil
+local speedMiniFrame, speedValLbl, speedActBtn, speedStatusLbl, speedMenuKey = nil, nil, nil, nil, nil
+
+local function refreshSpeedUI()
+	if speedValLbl then
+		speedValLbl.Text = "+" .. tostring(speedExtra)
+	end
+	if speedActBtn then
+		speedActBtn.Text = speedActive and "Desactivar" or "Activar"
+		speedActBtn.BackgroundColor3 = speedActive and Color3.fromRGB(60, 165, 85) or Color3.fromRGB(185, 30, 48)
+	end
+	if speedMenuKey then
+		setBadge(speedMenuKey, speedActive)
+	end
+	if speedStatusLbl then
+		speedStatusLbl.Text = "Speed: " .. (speedActive and ("ON (+" .. tostring(speedExtra) .. ")") or ("OFF (+" .. tostring(speedExtra) .. ")"))
+	end
+end
+
+local function setSpeedActive(enable)
+	speedActive = enable
+	if speedActive then
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			speedBaseWalk = hum.WalkSpeed
+			hum.WalkSpeed = speedBaseWalk + speedExtra
+		end
+		if not speedLoopConn then
+			speedLoopConn = RunService.Heartbeat:Connect(function()
+				if not speedActive then return end
+				local c = lp.Character
+				local h = c and c:FindFirstChildOfClass("Humanoid")
+				if h and speedBaseWalk ~= nil then
+					local target = speedBaseWalk + speedExtra
+					if math.abs(h.WalkSpeed - target) > 0.1 then
+						h.WalkSpeed = target
+					end
+				end
+			end)
+		end
+		if not speedCharConn then
+			speedCharConn = lp.CharacterAdded:Connect(function(c)
+				speedBaseWalk = nil
+				local h = c:WaitForChild("Humanoid", 10)
+				if h and speedActive then
+					speedBaseWalk = h.WalkSpeed
+					h.WalkSpeed = speedBaseWalk + speedExtra
+				end
+			end)
+		end
+	else
+		if speedLoopConn then speedLoopConn:Disconnect(); speedLoopConn = nil end
+		if lp.Character then
+			local h = lp.Character:FindFirstChildOfClass("Humanoid")
+			if h and speedBaseWalk ~= nil then
+				h.WalkSpeed = speedBaseWalk
+			end
+		end
+		speedBaseWalk = nil
+	end
+	refreshSpeedUI()
+end
+
+local function ensureSpeedMiniGui()
+	if speedMiniFrame and speedMiniFrame.Parent then return end
+	speedMiniFrame = mk("Frame", {
+		Name = "MilesSpeedMini",
+		Size = UDim2.fromOffset(238, 42),
+		Position = UDim2.new(0.5, -119, 0.78, 0),
+		BackgroundColor3 = Color3.fromRGB(48, 12, 18),
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		Visible = false,
+		Active = true,
+		ZIndex = 20
+	}, gui, 10)
+	mk("UIStroke", {Color = Color3.fromRGB(235, 55, 75), Thickness = 1.5}, speedMiniFrame)
+	makeDraggable(speedMiniFrame, speedMiniFrame)
+
+	local minusBtn = mk("TextButton", {
+		Size = UDim2.fromOffset(30, 28),
+		Position = UDim2.fromOffset(7, 7),
+		BackgroundColor3 = Color3.fromRGB(135, 22, 34),
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 15,
+		Text = "-",
+		ZIndex = 21
+	}, speedMiniFrame, 6)
+
+	speedValLbl = mk("TextLabel", {
+		Size = UDim2.fromOffset(54, 28),
+		Position = UDim2.fromOffset(41, 7),
+		BackgroundColor3 = Color3.fromRGB(32, 8, 12),
+		BackgroundTransparency = 0.25,
+		TextColor3 = Color3.fromRGB(255, 190, 200),
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		Text = "+" .. tostring(speedExtra),
+		ZIndex = 21
+	}, speedMiniFrame, 6)
+
+	local plusBtn = mk("TextButton", {
+		Size = UDim2.fromOffset(30, 28),
+		Position = UDim2.fromOffset(99, 7),
+		BackgroundColor3 = Color3.fromRGB(135, 22, 34),
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.GothamBlack,
+		TextSize = 15,
+		Text = "+",
+		ZIndex = 21
+	}, speedMiniFrame, 6)
+
+	speedActBtn = mk("TextButton", {
+		Size = UDim2.fromOffset(94, 28),
+		Position = UDim2.fromOffset(136, 7),
+		BackgroundColor3 = Color3.fromRGB(185, 30, 48),
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		Text = "Activar",
+		ZIndex = 21
+	}, speedMiniFrame, 6)
+
+	minusBtn.MouseButton1Click:Connect(function()
+		speedExtra = math.max(0, speedExtra - 10)
+		if speedActive and lp.Character and speedBaseWalk ~= nil then
+			local h = lp.Character:FindFirstChildOfClass("Humanoid")
+			if h then h.WalkSpeed = speedBaseWalk + speedExtra end
+		end
+		refreshSpeedUI()
+	end)
+
+	plusBtn.MouseButton1Click:Connect(function()
+		speedExtra += 10
+		if speedActive and lp.Character and speedBaseWalk ~= nil then
+			local h = lp.Character:FindFirstChildOfClass("Humanoid")
+			if h then h.WalkSpeed = speedBaseWalk + speedExtra end
+		end
+		refreshSpeedUI()
+	end)
+
+	speedActBtn.MouseButton1Click:Connect(function()
+		setSpeedActive(not speedActive)
+	end)
+
+	refreshSpeedUI()
+end
+
+local function toggleSpeedCounter(lbl, key)
+	speedStatusLbl = lbl
+	speedMenuKey = key
+	ensureSpeedMiniGui()
+	if not speedMiniFrame.Visible then
+		speedMiniFrame.Visible = true
+		if not speedActive then
+			setSpeedActive(true)
+		else
+			refreshSpeedUI()
+		end
+	else
+		if speedActive then
+			setSpeedActive(false)
+			speedMiniFrame.Visible = false
+		else
+			setSpeedActive(true)
+		end
+	end
+end
+
+-- 7. Shift Old (ON/OFF)
+local soOn, soGui, soRenderConn = false, nil, nil
+local function toggleShiftOld(lbl, key)
+	soOn = not soOn
+	if soOn then
+		if soGui then soGui:Destroy() end
+		local cam, locked, off = workspace.CurrentCamera, false, Vector3.new(2, 0, 0)
+		soGui = mk("ScreenGui", {Name = "ShiftLockMenu", ResetOnSpawn = false}, pg)
+		local f = mk("Frame", {Size = UDim2.fromOffset(180, 220), Position = UDim2.new(0, 20, 0.5, -100), BackgroundColor3 = Color3.fromRGB(30, 30, 30), BorderSizePixel = 0}, soGui, 8)
+		local tb = mk("TextButton", {Size = UDim2.fromOffset(160, 40), Position = UDim2.fromOffset(10, 10), BackgroundColor3 = Color3.fromRGB(50, 50, 50), TextColor3 = Color3.new(1, 1, 1), Text = "ShiftLock: OFF"}, f, 6)
+		mk("TextLabel", {Size = UDim2.new(1, 0, 0, 30), Position = UDim2.fromOffset(0, 50), BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1), Text = "Diseños"}, f)
+		for _, item in ipairs({{"❤️ Corazón", 80, 6236389164}, {"⭐ Estrella", 120, 6236389166}, {"🔥 Fuego", 160, 6236389170}}) do
+			local btn = mk("TextButton", {Size = UDim2.fromOffset(160, 30), Position = UDim2.fromOffset(10, item[2]), BackgroundColor3 = Color3.fromRGB(70, 70, 70), TextColor3 = Color3.new(1, 1, 1), Text = item[1]}, f, 6)
+			btn.MouseButton1Click:Connect(function() UIS.MouseIcon = "rbxassetid://" .. tostring(item[3]) end)
+		end
+		tb.MouseButton1Click:Connect(function() locked = not locked; tb.Text = "ShiftLock: " .. (locked and "ON" or "OFF") end)
+		soRenderConn = RunService.RenderStepped:Connect(function()
+			if not soOn then return end
+			local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+			if hrp then
+				if locked then
+					cam.CameraType = Enum.CameraType.Scriptable
+					cam.CFrame = CFrame.new(hrp.Position - (hrp.CFrame.LookVector * 8) + Vector3.new(0, 3, 0) + (hrp.CFrame.RightVector * off.X), hrp.Position)
+				else
+					cam.CameraType = Enum.CameraType.Custom
+				end
+			end
+		end)
+		setBadge(key, true)
+		lbl.Text = "Shift Old: ON"
+	else
+		if soRenderConn then soRenderConn:Disconnect(); soRenderConn = nil end
+		if soGui then soGui:Destroy(); soGui = nil end
+		workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
+		UIS.MouseIcon = ""
+		setBadge(key, false)
+		lbl.Text = "Shift Old: OFF"
+	end
+end
+
+-- ♡ cnp panel ♡ (ON/OFF)
+local cnpOn, cnpConns, cnpSavedChar, cnpSavedEnv = false, {}, nil, nil
+local function cleanupCnpPanel()
+	for _, c in ipairs(cnpConns) do pcall(function() c:Disconnect() end) end
+	table.clear(cnpConns)
+	if pg:FindFirstChild("CnpPanelGui") then pg.CnpPanelGui:Destroy() end
+	if lp.Character then
+		local b = lp.Character:FindFirstChild("Head") and lp.Character.Head:FindFirstChild("CustomVoiceBubble")
+		if b then b:Destroy() end
+	end
+	restoreCharacterSnapshot(cnpSavedChar)
+	restoreEnvironmentSnapshot(cnpSavedEnv)
+	cnpSavedChar, cnpSavedEnv = nil, nil
+end
+
+local function toggleCnpPanel(lbl, key)
+	cnpOn = not cnpOn
+	if not cnpOn then
+		cleanupCnpPanel()
+		setBadge(key, false)
+		lbl.Text = "♡ cnp panel ♡: OFF"
+		return
+	end
+
+	cnpSavedChar = captureCharacterSnapshot(lp.Character)
+	cnpSavedEnv = captureEnvironmentSnapshot()
+	setBadge(key, "loading")
+	lbl.Text = "Cargando: ♡ cnp panel ♡..."
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local S = setmetatable({}, {__index = function(t, k) local v = game:GetService(k); t[k] = v; return v end})
+			local L, W = S.Lighting, workspace
+			if pg:FindFirstChild("CnpPanelGui") then pg.CnpPanelGui:Destroy() end
+			local cnpGui = mk("ScreenGui", {Name = "CnpPanelGui", ResetOnSpawn = false, DisplayOrder = 999}, pg)
+			local tog = mk("TextButton", {Size = UDim2.fromOffset(46, 46), Position = UDim2.fromOffset(16, 58), BackgroundColor3 = Color3.fromRGB(248, 240, 248), TextColor3 = Color3.fromRGB(35, 30, 35), Text = "♡", Font = Enum.Font.Gotham, TextSize = 20}, cnpGui, 99)
+			mk("UIStroke", {Color = Color3.fromRGB(45, 40, 45), Thickness = 1.5}, tog)
+			local cnpMain = mk("Frame", {Size = UDim2.fromOffset(230, 290), Position = UDim2.new(0.5, -115, 0.5, -145), BackgroundColor3 = Color3.fromRGB(252, 250, 252)}, cnpGui, 14)
+			local top = mk("Frame", {Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1}, cnpMain)
+			mk("TextLabel", {Size = UDim2.new(1, -44, 1, 0), Position = UDim2.fromOffset(14, 0), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(35, 30, 35), Text = "♡ cnp panel ♡", Font = Enum.Font.Gotham, TextSize = 15}, top)
+			local cls = mk("TextButton", {Size = UDim2.fromOffset(32, 32), Position = UDim2.new(1, -38, 0.5, -16), BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(35, 30, 35), Text = "♡", Font = Enum.Font.Gotham, TextSize = 18}, top)
+			local list = mk("ScrollingFrame", {Size = UDim2.new(1, -24, 1, -50), Position = UDim2.fromOffset(12, 44), BackgroundTransparency = 1, ScrollBarThickness = 2, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new()}, cnpMain)
+			mk("UIListLayout", {Padding = UDim.new(0, 8)}, list)
+
+			local function addT(n, onOn, onOff)
+				local s = false
+				local b = mk("TextButton", {Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = Color3.fromRGB(236, 206, 232), TextColor3 = Color3.fromRGB(35, 30, 35), Text = "♡ " .. n .. " ♡OFF", Font = Enum.Font.Gotham, TextSize = 13, AutoButtonColor = false}, list, 8)
+				b.MouseButton1Click:Connect(function()
+					s = not s
+					b.Text = "♡ " .. n .. (s and " ♡ON" or " ♡OFF")
+					b.BackgroundColor3 = s and Color3.fromRGB(224, 184, 220) or Color3.fromRGB(236, 206, 232)
+					pcall(s and onOn or onOff)
+				end)
+			end
+			local function disc(t) for _, c in ipairs(t) do if c then c:Disconnect() end end; table.clear(t) end
+
+			local vOn, vC = false
+			local function rmB(c) local b = c and c:FindFirstChild("Head") and c.Head:FindFirstChild("CustomVoiceBubble"); if b then b:Destroy() end end
+			local function mkB(c)
+				if not vOn or not c then return end
+				local h = c:WaitForChild("Head", 2); if not h then return end; rmB(c)
+				local bb = mk("BillboardGui", {Name = "CustomVoiceBubble", Size = UDim2.fromOffset(30, 30), StudsOffset = Vector3.new(0, 2.2, 0), AlwaysOnTop = true, Adornee = h}, h)
+				local btn = mk("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(240, 240, 240), BorderSizePixel = 0, Text = ""}, bb, 8)
+				local tail = mk("Frame", {Size = UDim2.fromOffset(12, 8), Position = UDim2.new(0.5, -6, 1, -1), BackgroundTransparency = 1, ClipsDescendants = true}, btn)
+				mk("Frame", {Size = UDim2.fromOffset(8, 8), Position = UDim2.new(0.5, -4, 0, -4), Rotation = 45, BackgroundColor3 = Color3.fromRGB(240, 240, 240), BorderSizePixel = 0}, tail)
+				local mic = mk("ImageLabel", {Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.one * 0.5, Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 1, Image = "rbxthumb://type=Asset&id=97664450574335&w=420&h=420", ScaleType = Enum.ScaleType.Fit}, btn)
+				local sl = mk("Frame", {Size = UDim2.fromOffset(18, 2.5), AnchorPoint = Vector2.one * 0.5, Position = UDim2.fromScale(0.5, 0.5), Rotation = -45, BackgroundColor3 = Color3.fromRGB(215, 65, 65), BorderSizePixel = 0}, btn, 99)
+				local m = true
+				local function flip() m = not m; sl.Visible = m; mic.ImageColor3 = m and Color3.new(1, 1, 1) or Color3.fromRGB(45, 180, 105) end
+				btn.MouseButton1Click:Connect(flip); btn.TouchTap:Connect(flip)
+			end
+			addT("voice head",
+				function() vOn = true; if lp.Character then task.spawn(mkB, lp.Character) end; vC = lp.CharacterAdded:Connect(function(c) if vOn then mkB(c) end end); table.insert(cnpConns, vC) end,
+				function() vOn = false; if vC then vC:Disconnect() end; rmB(lp.Character) end
+			)
+
+			local jOn, jBase, jConns = false, 16, {}
+			local function bindJ(c)
+				local h = c and c:WaitForChild("Humanoid", 5); if not h then return end; jBase = h.WalkSpeed
+				local sc = h.StateChanged:Connect(function(_, st)
+					if jOn then h.WalkSpeed = st == Enum.HumanoidStateType.Jumping and (jBase + 200) or (st == Enum.HumanoidStateType.Landed and jBase or h.WalkSpeed) end
+				end)
+				table.insert(jConns, sc); table.insert(cnpConns, sc)
+			end
+			addT("jump speed",
+				function() jOn = true; if lp.Character then bindJ(lp.Character) end; local cc = lp.CharacterAdded:Connect(function(c) if jOn then bindJ(c) end end); table.insert(jConns, cc); table.insert(cnpConns, cc) end,
+				function() jOn = false; disc(jConns); local h = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid"); if h then h.WalkSpeed = jBase end end
+			)
+
+			addT("mmv reload", function() loadstring(game:HttpGet("https://rawscripts.net/raw/Universal-Script-mmv-no-reload-animation-226822"))() end)
+			local prevRet
+			addT("old animation",
+				function() prevRet = W.Retargeting; W.Retargeting = Enum.AnimatorRetargetingMode.Disabled end,
+				function() if prevRet ~= nil then W.Retargeting = prevRet end end
+			)
+
+			local sL, hid = {}, {}
+			addT("2020 old graphics",
+				function()
+					sL, hid = {}, {}
+					for _, k in ipairs({"GlobalShadows", "Brightness", "ClockTime", "FogEnd", "Ambient", "OutdoorAmbient", "ExposureCompensation"}) do
+						local okP, val = pcall(function() return L[k] end); if okP then sL[k] = val end
+					end
+					pcall(function() L.GlobalShadows = false; L.Brightness = 2; L.ClockTime = 14; L.FogEnd = 100000; L.Ambient = Color3.fromRGB(140, 140, 140); L.OutdoorAmbient = Color3.fromRGB(140, 140, 140); L.ExposureCompensation = 0 end)
+					for _, obj in ipairs(L:GetChildren()) do
+						if obj:IsA("PostEffect") or obj:IsA("Atmosphere") then
+							table.insert(hid, {obj = obj, enabled = obj:IsA("PostEffect") and obj.Enabled or nil, parent = obj.Parent})
+							if obj:IsA("PostEffect") then obj.Enabled = false elseif obj:IsA("Atmosphere") then obj.Parent = nil end
+						end
+					end
+				end,
+				function()
+					for k, v in pairs(sL) do pcall(function() L[k] = v end) end
+					for _, it in ipairs(hid) do if it.obj then if it.enabled ~= nil then it.obj.Enabled = it.enabled elseif it.parent then it.obj.Parent = it.parent end end end
+					table.clear(hid)
+				end
+			)
+
+			tog.MouseButton1Click:Connect(function() cnpMain.Visible = not cnpMain.Visible end)
+			cls.MouseButton1Click:Connect(function() cnpMain.Visible = false end)
+		end)
+		if ok then
+			setBadge(key, true)
+			lbl.Text = "♡ cnp panel ♡: ON"
+		else
+			cnpOn = false
+			cleanupCnpPanel()
+			setBadge(key, false)
+			lbl.Text = "Error: " .. tostring(err)
+		end
+	end)
+end
+
+local TABS = {
+	{id = "Inicio", label = "Inicio", desc = "Funciones principales de inicio.", actions = {
+		{"fn", "1. Old Animation", toggleOldAnim},
+		{"fn", "2. Salto Alto (Wall/Corner)", toggleWall},
+		{"url", "3. Fake Korblox", "https://rawscripts.net/raw/Universal-Script-Korblox-All-145374"},
+		{"asset", "4. Quitar Cosas", 6695644299},
+		{"fn", "5. Speed Boots", toggleSpeedBoots},
+		{"fn", "6. Speed (+10 / -10)", toggleSpeedCounter},
+		{"fn", "7. Shift Old", toggleShiftOld}
+	}},
+	{id = "ObjetoRoblox", label = "Objeto Roblox", desc = "Scripts para objetos y hubs.", actions = {
+		{"url", "1. Speed Coil + Gravity", "https://scriptblox.com/raw/Universal-Script-Script-em-ServerScriptService-Cl*ic-Speed-Coil-+-Gra-230330"},
+		{"url", "2. Hyper Hub V25", "https://scriptblox.com/raw/Universal-Script-Hyper-Hub-V25-25775"}
+	}},
+	{id = "BombJumpGolden", label = "Bomb Jump Golden", desc = "Scripts de Gold Bomb y Gold Bomb Jump.", actions = {
+		{"url", "1. Gold Bomb Universal", "https://scriptblox.com/raw/Universal-Script-Gold-bomb-universal-231579"},
+		{"url", "2. Gold Bomb Jump", "https://scriptblox.com/raw/Universal-Script-Gold-bomb-jump-222888"}
+	}},
+	{id = "PanelesCNPS", label = "Paneles CNPS", desc = "Paneles y scripts CNPS.", actions = {
+		{"url", "1. Cnp MMV Petrova", "https://raw.githubusercontent.com/antonioffxslegend-collab/Cnp-mmv-Petrova/main/script.lua"},
+		{"fn", "2. ♡ cnp panel ♡", toggleCnpPanel},
+		{"url", "3. Script Pastefy", "https://pastefy.app/3y6DxwWg/raw"}
+	}},
+	{id = "ScriptMMV", label = "Script MMV", desc = "Scripts MMV.", actions = {{"url", "1. Bomb Gold Loader", "https://tinyurl.com/BombGoldLoader"}}}
+}
+
+gui = mk("ScreenGui", {Name = "DeltaMenu", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, parentGui)
+local togBtn = mk("TextButton", {Size = UDim2.fromOffset(44, 44), Position = UDim2.fromOffset(25, 110), BackgroundColor3 = Color3.fromRGB(255, 45, 75), BackgroundTransparency = 0.25, TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBlack, TextSize = 20, Text = "M", Active = true, ClipsDescendants = true, ZIndex = 5}, gui, 11)
+mk("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 1.5}, togBtn)
+
+RunService.RenderStepped:Connect(function()
+	if togBtn and togBtn.Parent then
+		togBtn.BackgroundColor3 = Color3.fromHSV((os.clock() * 0.25) % 1, 0.85, 0.95)
+	end
+end)
+
+local main = mk("Frame", {Size = UDim2.fromOffset(440, 255), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Color3.fromRGB(48, 12, 18), BackgroundTransparency = 0.45, BorderSizePixel = 0, Visible = false, ClipsDescendants = true}, gui, 12)
+mk("UIStroke", {Color = Color3.fromRGB(220, 45, 65), Thickness = 1.5}, main)
+
+makeDraggable(togBtn, togBtn, function()
+	main.Visible = not main.Visible
+end)
+
+local top = mk("Frame", {Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = Color3.fromRGB(145, 22, 36), BackgroundTransparency = 0.35, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 3}, main, 12)
+mk("TextLabel", {Size = UDim2.new(1, -76, 1, 0), Position = UDim2.fromOffset(12, 0), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 14, Text = "Panel Miles", ZIndex = 6}, top)
+local xBtn = mk("TextButton", {Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -32, 0.5, -13), BackgroundColor3 = Color3.fromRGB(205, 35, 55), BackgroundTransparency = 0.3, TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 13, Text = "X", ClipsDescendants = true, ZIndex = 6}, top, 6)
+
+makeDraggable(top, main)
+makeDraggable(main, main)
+
+local side = mk("ScrollingFrame", {Size = UDim2.new(0, 122, 1, -36), Position = UDim2.fromOffset(0, 36), BackgroundColor3 = Color3.fromRGB(65, 16, 24), BackgroundTransparency = 0.55, BorderSizePixel = 0, ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ClipsDescendants = true, ZIndex = 3}, main)
+mk("UIListLayout", {Padding = UDim.new(0, 5)}, side)
+mk("UIPadding", {PaddingTop = UDim.new(0, 8), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8)}, side)
+
+local area = mk("Frame", {Size = UDim2.new(1, -122, 1, -36), Position = UDim2.fromOffset(122, 36), BackgroundColor3 = Color3.fromRGB(38, 10, 15), BackgroundTransparency = 0.6, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 3}, main)
+local btns, pages = {}, {}
+
+local function selectTab(id)
+	for k, p in pairs(pages) do
+		local act = (k == id); p.Visible = act
+		if btns[k] then
+			btns[k].BackgroundColor3 = act and Color3.fromRGB(195, 32, 50) or Color3.fromRGB(85, 22, 32)
+			btns[k].BackgroundTransparency = act and 0.25 or 0.45
+			btns[k].TextColor3 = act and Color3.new(1, 1, 1) or Color3.fromRGB(245, 220, 224)
+		end
+	end
+end
+
+for i, t in ipairs(TABS) do
+	local tb = mk("TextButton", {Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Color3.fromRGB(85, 22, 32), BackgroundTransparency = 0.45, TextColor3 = Color3.fromRGB(245, 220, 224), Font = Enum.Font.GothamSemibold, TextSize = 11, Text = t.label, ClipsDescendants = true, ZIndex = 5}, side, 7)
+	mk("UIStroke", {Color = Color3.fromRGB(210, 50, 70), Thickness = 1}, tb)
+
+	local pgTab = mk("Frame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, ClipsDescendants = true, ZIndex = 4}, area)
+	mk("TextLabel", {Size = UDim2.new(1, -24, 0, 22), Position = UDim2.fromOffset(12, 8), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(255, 110, 125), Font = Enum.Font.GothamBold, TextSize = 15, Text = t.label, ZIndex = 6}, pgTab)
+	mk("TextLabel", {Size = UDim2.new(1, -24, 0, 26), Position = UDim2.fromOffset(12, 30), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, TextColor3 = Color3.fromRGB(235, 225, 228), Font = Enum.Font.Gotham, TextSize = 11, Text = t.desc, ZIndex = 6}, pgTab)
+	local stLbl = mk("TextLabel", {Size = UDim2.new(1, -24, 0, 24), Position = UDim2.new(0, 12, 1, -28), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, TextColor3 = Color3.fromRGB(255, 175, 185), Font = Enum.Font.GothamSemibold, TextSize = 11, Text = "Estado: Listo", ZIndex = 6}, pgTab)
+
+	local sc = mk("ScrollingFrame", {Size = UDim2.new(1, -24, 1, -88), Position = UDim2.fromOffset(12, 58), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), ZIndex = 5}, pgTab)
+	mk("UIListLayout", {Padding = UDim.new(0, 6)}, sc)
+
+	for _, a in ipairs(t.actions) do
+		local row = mk("Frame", {Size = UDim2.new(1, -4, 0, 32), BackgroundColor3 = Color3.fromRGB(165, 26, 42), BackgroundTransparency = 0.35, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 6}, sc, 7)
+		mk("UIStroke", {Color = Color3.fromRGB(230, 75, 92), Thickness = 1}, row)
+
+		local b = mk("TextButton", {Size = UDim2.new(1, -54, 1, 0), Position = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, Text = "  " .. a[2], ClipsDescendants = true, ZIndex = 7}, row)
+		local badge = mk("TextButton", {Size = UDim2.fromOffset(42, 20), Position = UDim2.new(1, -48, 0.5, -10), BackgroundColor3 = Color3.fromRGB(95, 18, 28), BackgroundTransparency = 0.2, TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 10, Text = "OFF", ClipsDescendants = true, ZIndex = 8}, row, 6)
+		mk("UIStroke", {Color = Color3.fromRGB(255, 150, 165), Thickness = 1}, badge)
+
+		local key = t.id .. ":" .. a[2]
+		badgeUpdaters[key] = function(state)
+			if not badge or not badge.Parent then return end
+			if state == "loading" then
+				badge.Text = "..."
+				badge.BackgroundColor3 = Color3.fromRGB(210, 120, 30)
+			elseif state then
+				badge.Text = "ON"
+				badge.BackgroundColor3 = Color3.fromRGB(235, 45, 70)
+			else
+				badge.Text = "OFF"
+				badge.BackgroundColor3 = Color3.fromRGB(95, 18, 28)
+			end
+		end
+
+		local function triggerAction()
+			if a[1] == "fn" then
+				a[3](stLbl, key)
+			else
+				toggleExternal(key, a[1], a[3], a[2], stLbl)
+			end
+		end
+
+		b.MouseButton1Click:Connect(triggerAction)
+		badge.MouseButton1Click:Connect(triggerAction)
+	end
+
+	tb.MouseButton1Click:Connect(function() selectTab(t.id) end)
+	btns[t.id], pages[t.id] = tb, pgTab
+	if i == 1 then selectTab(t.id) end
+end
+
+xBtn.MouseButton1Click:Connect(function() main.Visible = false end)
